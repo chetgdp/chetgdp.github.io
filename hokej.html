@@ -1,7 +1,7 @@
 <!DOCTYPE html><html><head>
-
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
+
 <title>hokej</title>
 <meta name="description" content="3d visualization of a hockey game from play by play data">
 <meta name="author" content="me">
@@ -3250,6 +3250,7 @@ function parseGame(pbp) {
       teamId: d.eventOwnerTeamId ?? 0,
       details: d,
       drawable: hasCoords(p),
+      situationCode: p.situationCode ?? null,
       homeDefending: p.homeTeamDefendingSide ?? null
     };
   });
@@ -3257,6 +3258,7 @@ function parseGame(pbp) {
   const roster = new Map((pbp.rosterSpots || []).map((r) => [r.playerId, {
     teamId: r.teamId,
     name: `${r.firstName?.default ?? ""} ${r.lastName?.default ?? ""}`.trim(),
+    firstName: r.firstName?.default ?? "",
     lastName: r.lastName?.default ?? "",
     number: r.sweaterNumber,
     position: r.positionCode
@@ -3609,7 +3611,6 @@ class RinkControls {
 }
 
 // public/scene.js
-var CAMERA_HOME = [0, -75, 75];
 var w = window.innerWidth;
 var h = window.innerHeight;
 var renderer = new THREE.WebGLRenderer({ antialias: true });
@@ -3626,11 +3627,6 @@ var camera = new THREE.PerspectiveCamera(75, w / h, 1, 4000);
 var scene = new THREE.Scene;
 scene.background = new THREE.Color(8882055);
 var controls = new RinkControls(camera, renderer.domElement);
-{
-  const [x, y, z] = CAMERA_HOME;
-  const dist = Math.hypot(x, y, z);
-  controls.flyTo({ x: 0, y: 0, dist, az: Math.atan2(y, x), tilt: Math.asin(z / dist) }, 0);
-}
 var TILT = 35 * Math.PI / 180;
 var BIRD_TILT = 85 * Math.PI / 180;
 var FIT_POINTS = [];
@@ -3638,9 +3634,7 @@ for (const x of [-100, 0, 100])
   for (const y of [-42.5, 42.5])
     for (const z of [0, 3.5])
       FIT_POINTS.push(new THREE.Vector3(x, y, z));
-var HUD_TOP = 64;
-var HUD_BOTTOM = 72;
-var HUD_SIDE = 8;
+var VIEW_MARGIN = 8;
 var CAMERA_PRESETS = [
   { name: "Penalty box side", az: -Math.PI / 2, tilt: TILT },
   { name: "Bench side", az: Math.PI / 2, tilt: TILT },
@@ -3684,14 +3678,11 @@ function fitDistance(az, tilt, aspect, insets) {
 }
 function screenInsets() {
   const { innerWidth: w, innerHeight: h } = window;
-  let top = HUD_TOP, bottom = HUD_BOTTOM;
-  const board = document.getElementById("scoreboard")?.getBoundingClientRect();
-  if (board && board.height)
-    top = board.bottom + HUD_SIDE;
-  const bar = document.getElementById("timeline")?.getBoundingClientRect();
-  if (bar && bar.height)
-    bottom = h - bar.top + HUD_SIDE;
-  return { top: 2 * top / h, bottom: 2 * bottom / h, side: 2 * HUD_SIDE / w };
+  return {
+    top: 2 * VIEW_MARGIN / h,
+    bottom: 2 * VIEW_MARGIN / h,
+    side: 2 * VIEW_MARGIN / w
+  };
 }
 function presetPose(i, aspect = camera.aspect, insets = screenInsets()) {
   const p = CAMERA_PRESETS[i];
@@ -3703,9 +3694,9 @@ function setCameraPreset(i, animate = true) {
   const p = CAMERA_PRESETS[i];
   if (!p)
     return;
-  localStorage.setItem("hokej.camera", String(i));
   const { az, tilt, dist } = presetPose(i);
   controls.flyTo({ x: 0, y: 0, dist, az, tilt }, animate ? TWEEN_MS : 0);
+  fittedPreset = i;
 }
 var THUMB_W = 160;
 var THUMB_H = 90;
@@ -3733,9 +3724,76 @@ function presetSnapshots() {
   renderer.render(scene, camera);
   return urls;
 }
-var saved = Number(localStorage.getItem("hokej.camera"));
-if (Number.isInteger(saved) && CAMERA_PRESETS[saved])
-  setCameraPreset(saved, false);
+var LANDSCAPE_PRESET = 0;
+var PORTRAIT_PRESET = 2;
+var REMEMBER_KEY = "hokej.rememberView";
+var VIEW_KEY = "hokej.view";
+var rememberView = localStorage.getItem(REMEMBER_KEY) === "1";
+var autoPortrait = null;
+var fittedPreset = null;
+var dropFit = () => {
+  fittedPreset = null;
+};
+renderer.domElement.addEventListener("wheel", dropFit);
+renderer.domElement.addEventListener("dblclick", dropFit);
+renderer.domElement.addEventListener("pointermove", (e) => {
+  if (e.buttons)
+    dropFit();
+});
+function orientationView() {
+  autoPortrait = window.innerHeight > window.innerWidth;
+  setCameraPreset(autoPortrait ? PORTRAIT_PRESET : LANDSCAPE_PRESET, false);
+}
+function autoCamera() {
+  if (rememberView)
+    return;
+  if (window.innerHeight > window.innerWidth !== autoPortrait)
+    orientationView();
+  else if (fittedPreset !== null)
+    setCameraPreset(fittedPreset, false);
+}
+function saveView() {
+  if (!rememberView)
+    return;
+  const c = controls;
+  localStorage.setItem(VIEW_KEY, JSON.stringify({
+    x: c.target.x,
+    y: c.target.y,
+    dist: c.dist,
+    az: c.az,
+    tilt: c.tilt
+  }));
+}
+function loadView() {
+  try {
+    const v = JSON.parse(localStorage.getItem(VIEW_KEY));
+    const keys = ["x", "y", "dist", "az", "tilt"];
+    return v && keys.every((k) => Number.isFinite(v[k])) ? v : null;
+  } catch {
+    return null;
+  }
+}
+var isRememberView = () => rememberView;
+function setRememberView(on) {
+  rememberView = on;
+  localStorage.setItem(REMEMBER_KEY, on ? "1" : "0");
+  if (on) {
+    saveView();
+  } else {
+    localStorage.removeItem(VIEW_KEY);
+    autoPortrait = window.innerHeight > window.innerWidth;
+  }
+}
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "hidden")
+    saveView();
+});
+window.addEventListener("pagehide", saveView);
+var savedView = rememberView ? loadView() : null;
+if (savedView)
+  controls.flyTo(savedView, 0);
+else
+  orientationView();
 var debugHelpers = new THREE.Group;
 function renderTools() {
   const gridHelper = new THREE.GridHelper(1000, 40);
@@ -3791,6 +3849,7 @@ window.addEventListener("resize", () => {
   camera.aspect = w / h;
   camera.updateProjectionMatrix();
   renderer.setSize(w, h);
+  autoCamera();
 });
 renderTools();
 requestAnimationFrame(animate);
@@ -5040,8 +5099,8 @@ var RELAY_BASE = (() => {
 function logoUrl(nhlUrl) {
   if (!nhlUrl)
     return nhlUrl;
-  const file = new URL(nhlUrl).pathname.split("/").pop();
-  return RELAY_BASE + "/logo/" + file;
+  const parts = new URL(nhlUrl).pathname.split("/");
+  return RELAY_BASE + "/logo/" + parts.at(-3) + "/" + parts.at(-1);
 }
 
 // public/icon_glyphs.js
@@ -5071,10 +5130,21 @@ var { fallback: FALLBACK, ...G } = GLYPHS;
 function iconSvg(type, color = "currentColor", px = 24) {
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${VIEWBOX}"` + ` width="${px}" height="${px}" fill="none" stroke="${color}"` + ` color="${color}" stroke-width="8" stroke-linecap="round"` + ` stroke-linejoin="round">${G[type] ?? FALLBACK}</svg>`;
 }
-function iconElement(type, color, px = 16) {
+function iconElement(type, color, px = 16, teamColor = null) {
   const span = document.createElement("span");
-  span.style.cssText = `display:inline-flex;width:${px + 6}px;` + `height:${px + 6}px;flex:none;align-items:center;` + "justify-content:center;border-radius:50%;" + "background:rgba(12,18,26,0.72)";
+  const size = `var(--icon-px, ${px}px)`;
+  span.style.cssText = `display:inline-flex;width:calc(${size} + 6px);` + `height:calc(${size} + 6px);flex:none;align-items:center;` + "justify-content:center;border-radius:50%;" + (teamColor ? "" : "background:rgba(12,18,26,0.72)");
+  if (teamColor) {
+    const unit = 96 / px;
+    const pad = 3 * unit;
+    const box = 96 + 2 * pad;
+    const rim = 1.5 * unit;
+    span.innerHTML = `<svg xmlns="http://www.w3.org/2000/svg"` + ` viewBox="${-pad} ${-pad} ${box} ${box}">` + `<circle cx="48" cy="48" r="${box / 2 - rim / 2}" fill="${teamColor}"` + ` stroke="#fff" stroke-width="${rim}"/>` + `<g fill="none" stroke="${color}" color="${color}" stroke-width="8"` + ` stroke-linecap="round" stroke-linejoin="round">` + `${G[type] ?? FALLBACK}</g></svg>`;
+    span.firstChild.style.cssText = "width:100%;height:100%";
+    return span;
+  }
   span.innerHTML = iconSvg(type, color, px);
+  span.firstChild.style.cssText = `width:${size};height:${size}`;
   return span;
 }
 var TEX = 512;
@@ -5679,7 +5749,8 @@ function updateFrame(now) {
 onFrame(updateFrame);
 
 // public/hud.js
-var NARROW = 600;
+var PHONE_QUERY = "(max-width: 599px), (pointer: coarse)";
+var DESK_QUERY = "(min-width: 600px) and (not (pointer: coarse))";
 var style = document.createElement("style");
 style.textContent = `
   #hud-container {
@@ -5738,42 +5809,62 @@ style.textContent = `
   #scoreboard {
     position: absolute; top: var(--hud-gap); left: 50%;
     transform: translateX(-50%); display: grid;
-    grid-template-columns: 56px 60px 44px 150px 44px 60px 56px;
-    align-items: center; justify-items: center; column-gap: 10px;
+    grid-template-columns: 56px minmax(52px, auto) minmax(36px, auto)
+      minmax(150px, max-content) minmax(36px, auto) minmax(52px, auto) 56px;
+    align-items: center; justify-items: center; column-gap: 6px;
     font-weight: 700; white-space: nowrap; cursor: default;
   }
   #scoreboard .logo { width: 56px; height: 56px; object-fit: contain; }
   #scoreboard .abbrev { font-size: 22px; letter-spacing: 0.5px;
-    padding-bottom: 2px; border-bottom: 4px solid transparent; }
+    /* Transparent top mirrors the colour bar so the letters centre on the row. */
+    padding: 2px 0; border-top: 4px solid transparent;
+    border-bottom: 4px solid transparent; }
   #scoreboard .score { font: 700 30px var(--hud-mono);
     font-variant-numeric: tabular-nums; text-align: center; }
-  #scoreboard .status { text-align: center; font-size: 15px; line-height: 1.1;
+  #scoreboard .status { text-align: center; font-size: 17px; line-height: 1.1;
     font-variant-numeric: tabular-nums; }
-  #scoreboard .sub { font-size: 11px; font-weight: 500; color: var(--hud-dim);
+  #scoreboard .sub { font-size: 13px; font-weight: 500; color: var(--hud-dim);
     margin-top: 2px; }
   #scoreboard .sog { display: grid; grid-template-columns: 3ch auto 3ch;
-    column-gap: 4px; justify-content: center; }
+    column-gap: 4px; justify-content: center; font-size: 15px;
+    font-weight: 700; color: var(--hud-fg); }
   #scoreboard .sog .a { text-align: right; }
   #scoreboard .sog .h { text-align: left; }
-  #scoreboard .team { display: flex; flex-direction: column; align-items: center; }
-  #scoreboard .pp { display: block; height: 14px; line-height: 14px;
+  #scoreboard .team { position: relative; display: flex; flex-direction: column;
+    align-items: center; }
+  /* Out of flow so the abbreviation centres on the logo and score row. */
+  #scoreboard .pp { position: absolute; top: 100%; left: 50%; transform: translateX(-50%);
+    height: 14px; line-height: 14px;
     margin-top: 3px; font-size: 10px; font-weight: 700; color: #fff; }
 
   #hud-icons {
     position: absolute; top: var(--hud-gap); left: var(--hud-gap);
     display: flex; gap: 6px; pointer-events: auto;
   }
-  #game-info {
-    position: absolute; top: calc(var(--hud-gap) + 42px); left: var(--hud-gap);
-    font-size: 11px; color: var(--hud-dim);
-  }
-
   .hud-popover {
     position: absolute; top: calc(var(--hud-gap) + 42px); left: var(--hud-gap);
     z-index: 1; padding: 10px 12px; max-width: calc(100% - 2 * var(--hud-gap));
-    width: max-content; max-height: calc(100% - 200px); overflow: auto;
+    width: max-content; overflow: auto;
+    max-height: calc(100% - 3 * var(--hud-gap) - 42px - var(--hud-bottom-h, 150px));
   }
-  .hud-popover[hidden], #camera-popover[hidden] { display: none; }
+  .hud-popover[hidden], #camera-popover[hidden], #info-popover[hidden] { display: none; }
+  #info-popover { left: auto; right: var(--hud-gap); display: flex;
+    flex-direction: column; gap: 10px 24px; }
+  #info-popover .info-grid { display: grid; gap: 4px 14px;
+    grid-template-columns: max-content max-content; }
+  @media (max-height: 500px) {
+    #info-popover { flex-direction: row; align-items: flex-start;
+      left: var(--hud-gap); width: calc(100% - 2 * var(--hud-gap));
+      box-sizing: border-box; z-index: 5;
+      max-height: calc(100% - 3 * var(--hud-gap) - 42px
+        - var(--hud-bottom-h, 150px) + 38px); }
+    #info-popover section:last-child { flex: 1; min-width: 0; }
+    #info-popover section:last-child .info-text { max-width: none; }
+  }
+  #info-popover kbd { font: inherit; font-weight: 700; }
+  #info-popover .info-text { max-width: 34ch; margin: 0 0 6px; }
+  #info-events .key-row { display: flex; align-items: center; gap: 6px;
+    white-space: nowrap; }
   #camera-popover {
     display: grid; grid-template-columns: repeat(2, 160px); gap: 8px;
     padding: 8px;
@@ -5788,48 +5879,58 @@ style.textContent = `
   #camera-popover img { display: block; width: 100%; aspect-ratio: 16 / 9;
     background: #333; }
   #camera-popover span { display: block; padding: 2px 4px; }
+  #camera-popover #camera-remember { grid-column: 1 / -1; padding: 4px 0;
+    border-color: var(--hud-dim); text-align: center; }
+  #camera-remember[aria-pressed="true"] { background: rgba(255, 255, 255, 0.15); }
 
   #hud-bottom {
     position: absolute; left: var(--hud-gap); right: var(--hud-gap);
-    bottom: var(--hud-gap); display: flex; flex-direction: column; gap: 6px;
+    bottom: 10px; display: flex; flex-direction: column; gap: 6px;
   }
+  #legend, #shifts { --panel-top: calc(var(--hud-gap) + 42px); }
   #legend {
-    position: fixed; left: var(--hud-gap); top: max(calc(20% - 9em), 64px); width: 340px;
-    pointer-events: none;
+    position: fixed; left: var(--hud-gap); top: var(--panel-top); width: 340px;
+    pointer-events: none; padding-left: 0; padding-top: 0; overflow: hidden;
+    max-height: calc(100% - 3 * var(--hud-gap) - 42px - var(--hud-bottom-h, 150px));
   }
+  #legend .row.unfit { display: none; }
   #legend .row {
     display: grid;
-    grid-template-columns: 44px 24px 20px 92px 2ch minmax(0, 1fr);
-    gap: 6px; align-items: center; padding: 2px 0; opacity: 0.8;
+    grid-template-columns: 34px 28px 20px 68px 2ch minmax(0, 1fr);
+    gap: 4px; align-items: center; padding: 2px 0; opacity: 0.8;
   }
   .ev-logo { width: 24px; height: 24px; object-fit: contain; }
-  #legend .ev-logo { margin: -4px 0; }
+  #legend .ev-logo { width: 28px; height: 28px; margin: -6px 0; }
   #ev-peek { display: none; }
   #legend .num { text-align: right; }
   #legend .row:first-child { font-size: 15px; font-weight: 700; opacity: 1; }
+  /* The newest time stays at row size so every time fits one column width. */
+  #legend .row:first-child > :first-child { font-size: 12px; }
   #legend .what { white-space: nowrap; overflow: hidden;
     text-overflow: ellipsis; }
   #shifts {
-    position: fixed; right: var(--hud-gap); top: max(calc(20% - 9em), 64px); width: 300px;
-    max-height: calc(100% - 190px); overflow: auto;
+    position: fixed; right: var(--hud-gap); top: var(--panel-top); width: 300px;
+    max-height: calc(100% - var(--panel-top)
+      - var(--hud-bottom-h, 150px) - 2 * var(--hud-gap));
   }
   #shifts .sh-strip { display: none; }
-  #event-key {
-    position: fixed; left: var(--hud-gap); bottom: 160px;
-    display: flex; flex-direction: column; gap: 3px; font-size: 12px;
-  }
-  #event-key .key-row { display: flex; align-items: center; gap: 6px;
-    white-space: nowrap; }
 
   #hud-sheets { display: flex; gap: 6px; position: absolute; top: 18px;
     right: var(--hud-gap); pointer-events: auto; }
-  @media (min-width: ${NARROW}px) {
-    #hud-container.hide-events #legend, #hud-container.hide-shifts #shifts,
-    #hud-container.hide-key #event-key { display: none; }
+  @media ${DESK_QUERY} {
+    #hud-container.hide-events #legend, #hud-container.hide-shifts #shifts { display: none; }
+    #shifts { font-size: 14px; }
+    #legend { --icon-px: 20px; }
+    #legend .row { grid-template-columns: 40px 32px 26px 80px 2ch minmax(0, 1fr);
+      gap: 4px; padding: 0; margin-bottom: 1px; }
+    #legend { font-size: 14px; }
+    #legend .row:first-child { font-size: 16px; }
+    #legend .row:first-child > :first-child { font-size: 14px; }
+    #legend .ev-logo { width: 32px; height: 32px; margin: -3px 0; }
   }
   #hud-sheets .sheet-btn { display: flex; align-items: center;
     justify-content: center; }
-  @media (max-width: ${NARROW - 1}px) {
+  @media ${PHONE_QUERY} {
     #hud-container { --hud-gap: 10px; }
     #scoreboard { top: var(--hud-gap); column-gap: 5px;
       grid-template-columns: 36px 46px 34px 110px 34px 46px 36px; }
@@ -5838,15 +5939,19 @@ style.textContent = `
     #scoreboard .score { font-size: 24px; }
     #scoreboard .status { font-size: 13px; }
     #scoreboard .sog { display: none; }
-    #event-key, #legend, #shifts, #ev-peek { display: none; }
+    #legend, #shifts, #ev-peek { display: none; }
     #hud-sheets { display: flex; flex-direction: column; gap: 6px;
       position: absolute; top: 72px; right: var(--hud-gap); pointer-events: auto; }
     #hud-container.sheet-events #legend,
     #hud-container.sheet-shifts #shifts {
       display: block; overflow: hidden;
-      max-height: min(45vh, calc(100dvh - 430px));
+      max-height: var(--sheet-max, 0px);
       background: none; border-radius: 10px;
       padding: 8px var(--hud-gap); pointer-events: none; }
+    #hud-container.sheet-events #legend { padding: 0 var(--hud-gap) 0 0;
+      height: var(--sheet-max, 0px); }
+    #hud-container.sheet-shifts #shifts { padding: 0;
+      height: var(--sheet-max, 0px); }
     #hud-container.sheet-events #legend .row:nth-child(n+4) { display: grid; }
     #hud-container.sheet-events #legend .row.unfit { display: none; }
     #hud-container.sheet-shifts #shifts .sh-strip { display: none; }
@@ -5855,27 +5960,24 @@ style.textContent = `
       grid-template-columns: 1fr 1fr; column-gap: 8px; }
     #shifts .sh-cols td:nth-child(3), #shifts .sh-long { display: none; }
     #shifts .sh-cols td { padding: 1px 2px; }
+    #shifts .sh-cols > :first-child td:first-child { padding-left: 0; }
+    #shifts .sh-cols > :last-child td:nth-child(2) { padding-right: 0; }
     #ev-peek.show { display: block; position: fixed; left: var(--hud-gap);
-      right: var(--hud-gap); bottom: 124px; padding: 6px 10px; font-size: 12px;
+      right: var(--hud-gap); bottom: 124px; padding: 6px 10px 6px 0; font-size: 12px;
       background: none; border-radius: 8px; pointer-events: none; }
-    #ev-peek .row { display: grid; gap: 6px; align-items: center;
-      grid-template-columns: 44px 24px 20px 92px 2ch minmax(0, 1fr); }
-    #ev-peek .ev-logo { width: 24px; height: 24px; object-fit: contain; }
+    #ev-peek .row { display: grid; gap: 4px; align-items: center;
+      grid-template-columns: 34px 28px 20px 68px 2ch minmax(0, 1fr); }
+    #ev-peek .ev-logo { width: 28px; height: 28px; object-fit: contain;
+      margin: -4px 0; }
     #ev-peek .num { text-align: right; }
     #ev-peek .what { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     #hud-container.sheet-events #ev-peek { display: none; }
     #ev-peek.show { z-index: 2; }
-    #ev-peek.show ~ #hud-bottom #shifts,
-    #ev-peek.show ~ #hud-bottom #event-key { transform: translateY(-44px); }
-    #shifts, #event-key { transition: transform 0.15s ease-out; }
-    #hud-container.sheet-key #event-key { display: grid; position: static;
-      grid-template-columns: 1fr 1fr; gap: 3px 10px; max-height: 45vh; overflow: auto;
-      background: var(--hud-panel); border-radius: 10px;
-      padding: 8px var(--hud-gap); pointer-events: auto; }
     #hud-icons { top: 72px; flex-direction: column; }
     #game-info { display: none; }
     .hud-popover { top: 72px; left: 54px;
       max-width: calc(100% - 54px - var(--hud-gap)); }
+    #info-popover { right: 54px; }
     #camera-popover { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     #legend, #shifts { position: static; width: auto; }
     #legend { font-size: 12px; }
@@ -5886,6 +5988,23 @@ style.textContent = `
     #shifts .sh-table { display: none; }
     #shifts.open .sh-table { display: table; margin-top: 6px; }
     #shifts.open { max-height: 50vh; overflow: auto; }
+  }
+  @media (pointer: coarse) and (max-height: 500px) {
+    #hud-icons, #hud-sheets { top: var(--hud-gap); flex-direction: row; }
+    .hud-popover { top: calc(var(--hud-gap) + 42px); left: var(--hud-gap); }
+    #info-popover { right: var(--hud-gap); }
+    #shifts .sh-cols td:nth-child(3) { display: table-cell; }
+    #shifts .sh-cols > :last-child td:nth-child(2) { padding-right: 2px; }
+    #shifts .sh-cols > :last-child td:nth-child(3) { padding-right: 0; }
+  }
+  @media (max-height: 500px) {
+    #camera-popover { left: var(--hud-gap); right: var(--hud-gap);
+      width: auto; max-width: none; align-items: start;
+      grid-template-columns: repeat(4, minmax(0, 1fr)); z-index: 5;
+      max-height: calc(100% - 2 * var(--hud-gap) - 42px); }
+    #camera-popover img { object-fit: cover; }
+    #camera-popover button span { white-space: nowrap; overflow: hidden;
+      text-overflow: ellipsis; }
   }
 `;
 document.head.appendChild(style);
@@ -5946,17 +6065,19 @@ icons.innerHTML = `
     <svg width="16" height="16" viewBox="0 0 16 16" fill="none"
       stroke="#fff" stroke-width="1.8" stroke-linecap="round">
       <circle cx="8" cy="9" r="5.5"/><path d="M8 9V6M6.5 1.5h3"/></svg></button>
-  <button class="hud-btn sheet-btn" id="key-sheet" aria-label="Icon key"
-    title="Icon key" aria-pressed="false">
+  <button class="hud-btn sheet-btn" id="info-toggle" aria-label="Information"
+    title="Information">
     <svg width="16" height="16" viewBox="0 0 16 16" fill="none"
       stroke="#fff" stroke-width="1.6" stroke-linecap="round"><circle cx="8" cy="8" r="6.5"/>
       <path d="M8 7.2V11.5"/><circle cx="8" cy="4.8" r="0.4" fill="#fff"/></svg></button>`;
 var backButton = icons.querySelector("#back-to-list");
 var sheetIcons = document.createElement("div");
 sheetIcons.id = "hud-sheets";
-sheetIcons.append(icons.querySelector("#key-sheet"), ...icons.querySelectorAll(".sheet-btn:not(#key-sheet)"));
+sheetIcons.append(icons.querySelector("#info-toggle"), ...icons.querySelectorAll(".sheet-btn:not(#info-toggle)"));
 var gameInfo = document.createElement("div");
 gameInfo.id = "game-info";
+gameInfo.className = "sub";
+scoreboard.querySelector(".status").append(gameInfo);
 var statsToggle = icons.querySelector("#stats-toggle");
 function setStatsShown(shown) {
   setStatsVisible(shown);
@@ -5979,10 +6100,23 @@ var presetButtons = CAMERA_PRESETS.map((p, i) => {
   });
   return b;
 });
-cameraPanel.append(...presetButtons);
+var rememberToggle = document.createElement("button");
+rememberToggle.id = "camera-remember";
+var showRemember = () => {
+  const on = isRememberView();
+  rememberToggle.setAttribute("aria-pressed", String(on));
+  rememberToggle.innerHTML = `<span>Remember view: ${on ? "on" : "off"}</span>`;
+};
+showRemember();
+rememberToggle.addEventListener("click", () => {
+  setRememberView(!isRememberView());
+  showRemember();
+});
+cameraPanel.append(rememberToggle, ...presetButtons);
 function setCameraOpen(open) {
   if (open) {
     setFiltersOpen(false);
+    setInfoOpen(false);
     presetSnapshots().forEach((url, i) => {
       presetButtons[i].querySelector("img").src = url;
     });
@@ -5997,22 +6131,57 @@ filterPanel.className = "hud-popover hud-el hud-solid";
 filterPanel.hidden = true;
 var filterToggle = icons.querySelector("#filter-toggle");
 function setFiltersOpen(open) {
-  if (open)
+  if (open) {
     setCameraOpen(false);
+    setInfoOpen(false);
+  }
   filterPanel.hidden = !open;
   filterToggle.setAttribute("aria-expanded", String(open));
 }
 filterToggle.addEventListener("click", () => setFiltersOpen(filterPanel.hidden));
+var infoPanel = document.createElement("div");
+infoPanel.id = "info-popover";
+infoPanel.className = "hud-popover hud-el hud-solid";
+infoPanel.hidden = true;
+infoPanel.innerHTML = `<section><h3 class="hud-title">Controls</h3><div class="info-grid">${[
+  ["space", "play / pause"],
+  ["← →", "back / forward 5s"],
+  ["j l", "back / forward 10s"],
+  ["< >", "slower / faster"],
+  ["1-8", "camera view"],
+  ["drag", "rotate"],
+  ["right-drag", "pan"],
+  ["wheel", "zoom"],
+  ["double-click", "fly in and out"]
+].map(([k, v]) => `<kbd>${k.replace("<", "&lt;").replace(">", "&gt;")}</kbd><span>${v}</span>`).join("")}</div></section>
+<section><h3 class="hud-title">Events</h3><div class="info-grid" id="info-events"></div></section>
+<section><h3 class="hud-title">Shot pressure</h3><p class="info-text">The wave on the timeline shows when each team was shooting: away above the bar, home below. Every shot attempt (goal, save, miss or block) adds a bell curve about one minute wide, so a run of quick shots builds a peak.</p>
+<p class="info-text">Height is shots per 60 minutes: the number of shots a team would take if it kept that pace for a full game. League average is about 55. Darker bands mark times when one side had more skaters.</p></section>`;
+var eventKeySection = infoPanel.querySelector("#info-events");
+var infoToggle = sheetIcons.querySelector("#info-toggle");
+infoToggle.setAttribute("aria-expanded", "false");
+function setInfoOpen(open) {
+  if (open) {
+    setFiltersOpen(false);
+    setCameraOpen(false);
+  }
+  infoPanel.hidden = !open;
+  infoToggle.setAttribute("aria-expanded", String(open));
+}
+infoToggle.addEventListener("click", () => setInfoOpen(infoPanel.hidden));
 document.addEventListener("pointerdown", (e) => {
   if (!filterPanel.hidden && !filterPanel.contains(e.target) && !filterToggle.contains(e.target))
     setFiltersOpen(false);
   if (!cameraPanel.hidden && !cameraPanel.contains(e.target) && !cameraToggle.contains(e.target))
     setCameraOpen(false);
+  if (!infoPanel.hidden && !infoPanel.contains(e.target) && !infoToggle.contains(e.target))
+    setInfoOpen(false);
 });
 document.addEventListener("keydown", (e) => {
   if (e.key === "Escape") {
     setFiltersOpen(false);
     setCameraOpen(false);
+    setInfoOpen(false);
     return;
   }
   const t = e.target;
@@ -6030,23 +6199,23 @@ var legendSection = document.createElement("div");
 legendSection.id = "legend";
 legendSection.className = "hud-el";
 var shiftsSection = document.createElement("div");
-var keySection = document.createElement("div");
-keySection.id = "event-key";
-keySection.className = "hud-el";
 shiftsSection.id = "shifts";
 shiftsSection.className = "hud-el";
-bottom.append(keySection, legendSection, shiftsSection);
+bottom.append(legendSection, shiftsSection);
 var bottomSlot = bottom;
+new ResizeObserver(() => {
+  hudContainer.style.setProperty("--hud-bottom-h", `${bottom.offsetHeight}px`);
+  fitLegend();
+}).observe(bottom);
 var peek = document.createElement("div");
 peek.id = "ev-peek";
-hudContainer.append(scoreboard, icons, sheetIcons, gameInfo, filterPanel, cameraPanel, peek, bottom);
+hudContainer.append(scoreboard, icons, sheetIcons, filterPanel, cameraPanel, infoPanel, peek, bottom);
 document.body.appendChild(hudContainer);
 var sheetButtons = {
   events: sheetIcons.querySelector("#events-sheet"),
-  shifts: sheetIcons.querySelector("#shifts-sheet"),
-  key: sheetIcons.querySelector("#key-sheet")
+  shifts: sheetIcons.querySelector("#shifts-sheet")
 };
-var narrow = matchMedia(`(max-width: ${NARROW - 1}px)`);
+var narrow = matchMedia(PHONE_QUERY);
 function setSheet(which) {
   for (const [k, b] of Object.entries(sheetButtons)) {
     hudContainer.classList.toggle(`sheet-${k}`, k === which);
@@ -6066,12 +6235,22 @@ function syncButtons() {
   for (const [k, b] of Object.entries(sheetButtons))
     b.setAttribute("aria-pressed", String(narrow.matches ? hudContainer.classList.contains(`sheet-${k}`) : !hudContainer.classList.contains(`hide-${k}`)));
 }
+function measureSheetSpace() {
+  const timeline = bottom.querySelector("#timeline");
+  if (!narrow.matches || !timeline)
+    return;
+  const top = Math.max(...[icons, sheetIcons].map((e) => e.getBoundingClientRect().bottom));
+  const flexGap = parseFloat(getComputedStyle(bottom).rowGap) || 0;
+  const space = timeline.getBoundingClientRect().top - 2 * flexGap - top;
+  hudContainer.style.setProperty("--sheet-max", `${Math.max(0, Math.floor(space))}px`);
+}
 function fitLegend() {
+  measureSheetSpace();
   const rows = legendSection.querySelectorAll(".row");
   rows.forEach((r) => r.classList.remove("unfit"));
-  if (!hudContainer.classList.contains("sheet-events"))
+  if (narrow.matches && !hudContainer.classList.contains("sheet-events"))
     return;
-  const limit = legendSection.getBoundingClientRect().top + legendSection.clientHeight - 8;
+  const limit = legendSection.getBoundingClientRect().top + legendSection.clientHeight;
   let over = false;
   for (const r of rows) {
     over ||= r.getBoundingClientRect().bottom > limit;
@@ -6081,11 +6260,15 @@ function fitLegend() {
 }
 new MutationObserver(fitLegend).observe(legendSection, { childList: true });
 addEventListener("resize", fitLegend);
-setSheet(localStorage.getItem("hokej.sheet") || null);
+var savedSheet = localStorage.getItem("hokej.sheet");
+setSheet(Object.hasOwn(sheetButtons, savedSheet) ? savedSheet : null);
 for (const k of Object.keys(sheetButtons))
   setDesk(k, localStorage.getItem(`hokej.desk.${k}`) !== "0");
 syncButtons();
-narrow.addEventListener("change", syncButtons);
+narrow.addEventListener("change", () => {
+  syncButtons();
+  fitLegend();
+});
 for (const [k, b] of Object.entries(sheetButtons)) {
   b.addEventListener("click", () => {
     if (!narrow.matches)
@@ -6110,6 +6293,14 @@ function showPeek(row) {
   peek.classList.add("show");
   clearTimeout(peekTimer);
   peekTimer = setTimeout(() => peek.classList.remove("show"), 2000);
+}
+function refreshPeek(row) {
+  if (!peek.classList.contains("show"))
+    return;
+  if (row)
+    peek.replaceChildren(row);
+  else
+    peek.classList.remove("show");
 }
 function setScoreboard(teams, info) {
   teams.forEach((t, i) => {
@@ -6144,48 +6335,65 @@ var LOG_SPAN = Math.log(MAX_SPEED / MIN_SPEED);
 var toSpeed = (v) => MIN_SPEED * Math.exp(v / SLIDER_STEPS * LOG_SPAN);
 var toSlider = (s) => Math.round(Math.log(s / MIN_SPEED) / LOG_SPAN * SLIDER_STEPS);
 var ICON_PX = 16;
+var ICON_PX_DESKTOP = 24;
+var desktop = matchMedia(DESK_QUERY);
+var iconPx = () => desktop.matches ? ICON_PX_DESKTOP : ICON_PX;
+var AWAY_TOP = 24;
+var AWAY_TOP_DESKTOP = 20;
+var BADGE_RISE = 7;
+var CHART_OVERLAP = 8;
 var PERIOD_GAP = 6;
 var style2 = document.createElement("style");
 var PLAY_SVG = '<svg viewBox="0 0 12 12"><path d="M2.5 1 L11 6 L2.5 11 Z"/></svg>';
 var PAUSE_SVG = '<svg viewBox="0 0 12 12"><path d="M2 1h3v10H2zM7 1h3v10H7z"/></svg>';
 style2.textContent = `
+  #timeline { padding: 6px 0 0; }
   #timeline .tl-row { display: flex; align-items: center; gap: 10px;
-    font-weight: 700; }
+    font-weight: 700; position: relative; z-index: 4; }
   #timeline-play { width: 30px; height: 30px; padding: 0; }
   #timeline-play svg { display: block; width: 18px; height: 18px; fill: currentColor; }
   #timeline-speed { width: 70px; margin: 0; accent-color: #fff; }
   #timeline-speed-label { min-width: 4ch; cursor: text; }
-  #timeline .tl-hint { font-weight: 400; font-size: 12px; }
   #timeline .tl-time { margin-left: auto; font-variant-numeric: tabular-nums; }
-  #timeline-track { position: relative; height: 56px; margin: 2px 8px 0;
+  #timeline-track { position: relative; height: 98px; margin: 2px 0 0;
     cursor: pointer; touch-action: none; }
   #timeline-track > * { position: absolute; }
-  #timeline-track .per { top: 24px; height: 4px; border-radius: 2px;
+  #timeline-tide { inset: 0; width: 100%; height: 100%; overflow: visible;
+    pointer-events: none; }
+  #timeline-track .per { top: 52px; height: 4px; border-radius: 2px;
     background: rgba(255, 255, 255, 0.45); box-shadow: 0 0 3px #000; }
-  #timeline-track .done { top: 24px; left: 0; height: 4px; border-radius: 2px;
+  #timeline-track .done { top: 52px; left: 0; height: 4px; border-radius: 2px;
     background: #fff; pointer-events: none; }
-  #timeline-track .lbl { top: 42px; font-size: 10px; font-weight: 500;
+  #timeline-track .lbl { bottom: 2px; line-height: 1; font-size: 10px; font-weight: 500;
+    color: #fff; text-shadow: 0 0 3px #000, 0 0 2px #000;
     pointer-events: none; }
   #timeline-track .tk { width: 2px; margin-left: -1px; height: 9px;
     box-shadow: 0 0 2px #000; }
-  #timeline-track .tk.a { top: 14px; }
-  #timeline-track .tk.h { top: 29px; }
-  #timeline-track .tk.n { top: 14px; height: 24px; opacity: 0.5; }
+  #timeline-track .tk.a { top: 42px; }
+  #timeline-track .tk.h { top: 57px; }
+  #timeline-track .tk.n { top: 42px; height: 24px; opacity: 0.5; }
   #timeline-track .mj { width: ${ICON_PX}px; height: ${ICON_PX}px;
     margin-left: -${ICON_PX / 2}px; border-radius: 50%; display: flex;
     align-items: center; justify-content: center; z-index: 2;
-    box-shadow: 0 0 0 1.5px #fff, 0 0 4px #000; }
-  #timeline-track .mj.a { top: -3px; }
-  #timeline-track .mj.h, #timeline-track .mj.n { top: 39px; }
-  #timeline-track .badge { position: absolute; top: -7px; right: -8px;
+    box-shadow: 0 0 0 2px #fff, 0 0 4px #000; }
+  #timeline-track .mj.a { top: ${AWAY_TOP}px; }
+  #timeline-track .mj.h, #timeline-track .mj.n { top: 67px; }
+  #timeline-track .badge { position: absolute; top: -${BADGE_RISE}px; right: -8px;
     font-size: 9px; line-height: 11px; min-width: 11px; padding: 0 2px;
     border-radius: 6px; text-align: center; background: #fff; color: #000;
     font-weight: 700; text-shadow: none; }
-  #timeline-track .head { top: 15px; width: 3px; height: 22px;
+  #timeline-track .head { top: 43px; width: 3px; height: 22px;
     margin-left: -1.5px; background: #ff0; box-shadow: 0 0 4px #000;
     pointer-events: none; z-index: 3; }
-  @media (max-width: 599px) {
-    #timeline .tl-hint { display: none; }
+  @media ${DESK_QUERY} {
+    #timeline-track { height: 100px; }
+    #timeline-track .mj { width: ${ICON_PX_DESKTOP}px;
+      height: ${ICON_PX_DESKTOP}px; margin-left: -${ICON_PX_DESKTOP / 2}px; }
+    #timeline-track .mj.a { top: ${AWAY_TOP_DESKTOP}px; }
+    #timeline-track .mj.h, #timeline-track .mj.n { top: 63px; }
+    #timeline-track .lbl { font-size: 13px; font-weight: 700; }
+  }
+  @media ${PHONE_QUERY} {
     #timeline .tl-row { font-size: 12px; }
   }
 `;
@@ -6202,13 +6410,9 @@ bar.innerHTML = `
       value="${toSlider(DEFAULT_SPEED)}">
     <span id="timeline-speed-label" class="hud-num"
       title="Click to type a speed (&lt; &gt; step)">${DEFAULT_SPEED}x</span>
-    <span class="tl-hint hud-dim">space play &middot; &larr;/&rarr; 5s
-      &middot; j/l 10s &middot; &lt; &gt; speed &middot; 1-8 camera
-      &middot; drag rotate &middot; right-drag pan &middot; wheel zoom
-      &middot; double-click fly in</span>
     <span class="tl-time"></span>
   </div>
-  <div id="timeline-track"></div>`;
+  <div id="timeline-track" title="Shot pressure: shots per 60 minutes. Darker means one side had more skaters."></div>`;
 bottomSlot.appendChild(bar);
 var playBtn = bar.querySelector("#timeline-play");
 var track2 = bar.querySelector("#timeline-track");
@@ -6219,6 +6423,11 @@ var done = document.createElement("div");
 done.className = "done";
 var head = document.createElement("div");
 head.className = "head";
+var tideSvg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+tideSvg.id = "timeline-tide";
+var tide = [];
+var advantage = [];
+var tideColors = ["#888", "#888"];
 var speed = DEFAULT_SPEED;
 var roundSpeed = (s) => s < 10 ? Math.round(s * 10) / 10 : Math.round(s);
 function setSpeed(s) {
@@ -6361,6 +6570,69 @@ function setMarkers(items, gamePeriods = []) {
   emit();
 }
 var sideClass = (s) => s === 0 ? "a" : s === 1 ? "h" : "n";
+var SVG_NS = "http://www.w3.org/2000/svg";
+var TIDE_CENTER = 54;
+var TIDE_SCALE = 38 / 110;
+function setTide(series, spans, colors) {
+  tide = series;
+  advantage = spans;
+  tideColors = colors;
+  layoutTide();
+}
+function layoutTide() {
+  const width = track2.clientWidth;
+  const height = track2.clientHeight;
+  if (!width)
+    return;
+  tideSvg.setAttribute("viewBox", `0 0 ${width} ${height}`);
+  const xAt = (t) => duration ? t / duration * width : 0;
+  const els = [];
+  const yAt = (side, v) => TIDE_CENTER + (side === 0 ? -1 : 1) * Math.min(v, 150) * TIDE_SCALE;
+  const areaPath = (side, include) => {
+    let d = "";
+    for (const p of tide) {
+      const v = side === 0 ? p.away : p.home;
+      const pts = [];
+      for (let i = 0;i < v.length; i++) {
+        const t = p.start + i * p.step;
+        if (include && !include(t))
+          continue;
+        pts.push([xAt(t), yAt(side, v[i])]);
+      }
+      if (!pts.length)
+        continue;
+      d += `M${pts[0][0].toFixed(1)} ${TIDE_CENTER}`;
+      for (const [x, y] of pts)
+        d += `L${x.toFixed(1)} ${y.toFixed(1)}`;
+      d += `L${pts.at(-1)[0].toFixed(1)} ${TIDE_CENTER}Z`;
+    }
+    return d;
+  };
+  for (const side of [0, 1]) {
+    const area = document.createElementNS(SVG_NS, "path");
+    area.setAttribute("d", areaPath(side));
+    area.setAttribute("fill", tideColors[side]);
+    area.setAttribute("fill-opacity", "0.72");
+    els.push(area);
+  }
+  for (const side of [0, 1]) {
+    const spans = advantage.filter((s) => s.side === side);
+    if (!spans.length)
+      continue;
+    const shade = document.createElementNS(SVG_NS, "path");
+    shade.setAttribute("d", areaPath(side, (t) => spans.some((s) => s.start <= t && t < s.end)));
+    shade.setAttribute("fill", "rgba(0,0,0,0.2)");
+    els.push(shade);
+  }
+  tideSvg.replaceChildren(...els);
+  let peak = 0;
+  for (const p of tide)
+    for (const v of p.away)
+      peak = Math.max(peak, v);
+  const awayTop = (desktop.matches ? AWAY_TOP_DESKTOP : AWAY_TOP) - BADGE_RISE;
+  const empty = Math.max(0, Math.min(yAt(0, peak) + CHART_OVERLAP, awayTop));
+  track2.style.marginTop = `${2 - Math.floor(empty)}px`;
+}
 function clusterMajors(width) {
   const majors = markerItems.filter((m) => m.major).sort((a, b) => a.t - b.t);
   const rows = new Map;
@@ -6371,7 +6643,7 @@ function clusterMajors(width) {
       rows.set(row, []);
     const clusters = rows.get(row);
     const last = clusters.at(-1);
-    if (last && x - last.x < ICON_PX + 2)
+    if (last && x - last.x < iconPx() + 2)
       last.items.push(m);
     else
       clusters.push({ x, row, items: [m] });
@@ -6411,6 +6683,7 @@ function attachTip(el, items) {
 }
 function layoutMarkers() {
   const width = track2.clientWidth;
+  const trackLeft = track2.getBoundingClientRect().left;
   const els = [];
   periods.forEach((p, i) => {
     const per = document.createElement("div");
@@ -6444,9 +6717,9 @@ function layoutMarkers() {
     el.className = `mj ${c.row}`;
     el.dataset.type = first.type;
     attachTip(el, c.items);
-    el.style.left = `${width ? c.x / width * 100 : 0}%`;
+    el.style.left = `${Math.round(trackLeft + c.x) - trackLeft}px`;
     el.style.background = first.color;
-    el.innerHTML = iconSvg(first.type, "#fff", ICON_PX - 4);
+    el.innerHTML = iconSvg(first.type, "#fff", iconPx() - 4);
     if (c.items.length > 1) {
       const badge = document.createElement("span");
       badge.className = "badge";
@@ -6458,7 +6731,8 @@ function layoutMarkers() {
   }
   els.push(head);
   hideTip();
-  track2.replaceChildren(...els);
+  track2.replaceChildren(tideSvg, ...els);
+  layoutTide();
 }
 new ResizeObserver(layoutMarkers).observe(track2);
 function setTime(t) {
@@ -6467,6 +6741,84 @@ function setTime(t) {
 }
 function pause() {
   setPlaying(false);
+}
+
+// public/tide.js
+var ATTEMPTS = new Set(["shot-on-goal", "missed-shot", "blocked-shot", "goal"]);
+var SHAPE = 60;
+var STEP = 2;
+var INV_SQRT_2PI = 1 / Math.sqrt(2 * Math.PI);
+function bell(d, s) {
+  return INV_SQRT_2PI / s * Math.exp(-0.5 * (d / s) ** 2);
+}
+function tideSeries(game, shape = SHAPE) {
+  const teams = [game.away.id, game.home.id];
+  const out = [];
+  for (const period of game.periods) {
+    if (!period.length)
+      continue;
+    const a = period.start, b = period.start + period.length;
+    const shots = new Map(teams.map((id) => [id, []]));
+    for (const p of game.plays) {
+      if (p.gameSeconds < a || p.gameSeconds >= b)
+        continue;
+      if (!ATTEMPTS.has(p.type) || !shots.has(p.teamId))
+        continue;
+      shots.get(p.teamId).push(p.gameSeconds);
+    }
+    const n = Math.floor((b - a) / STEP) + 1;
+    const series = new Map;
+    for (const id of teams) {
+      const times = shots.get(id);
+      const values = new Float32Array(n);
+      for (let i = 0;i < n; i++) {
+        const x = a + i * STEP;
+        let sum = 0;
+        for (const xi of times) {
+          sum += bell(x - xi, shape) + bell(x - (2 * a - xi), shape) + bell(x - (2 * b - xi), shape);
+        }
+        values[i] = sum * 3600;
+      }
+      series.set(id, values);
+    }
+    out.push({
+      start: a,
+      length: period.length,
+      step: STEP,
+      away: series.get(game.away.id),
+      home: series.get(game.home.id)
+    });
+  }
+  return out;
+}
+function advantageIntervals(game) {
+  const plays = game.plays.filter((p) => p.situationCode?.length === 4 && p.periodType !== "SO");
+  const periodOf = new Map(game.periods.map((p) => [p.number, p]));
+  const spans = [];
+  plays.forEach((p, i) => {
+    const period = periodOf.get(p.period);
+    if (!period)
+      return;
+    const end = Math.min(period.start + period.length, plays[i + 1]?.gameSeconds ?? Infinity);
+    const away = +p.situationCode[1], home = +p.situationCode[2];
+    if (away === home || end <= p.gameSeconds)
+      return;
+    spans.push({
+      start: p.gameSeconds,
+      end,
+      side: away > home ? 0 : 1
+    });
+  });
+  const merged = [];
+  for (const s of spans) {
+    const last = merged.at(-1);
+    if (last && last.side === s.side && last.end >= s.start) {
+      last.end = Math.max(last.end, s.end);
+    } else {
+      merged.push({ ...s });
+    }
+  }
+  return merged;
 }
 
 // public/filters.js
@@ -6549,7 +6901,7 @@ function initFilters(events, teams, onChange) {
   });
   all.id = "show-all";
   filterPanel.replaceChildren(title, count, typeGrid, teamRow, all);
-  keySection.replaceChildren(...types.map((t) => {
+  eventKeySection.replaceChildren(...types.map((t) => {
     const row = document.createElement("div");
     row.className = "key-row";
     row.append(iconElement(t, "#fff", 14), t.replace(/-/g, " "));
@@ -6586,12 +6938,16 @@ style3.textContent = `
   #shifts tr.hd td { font-size: 10px; font-weight: 600; color: var(--hud-dim);
     padding-top: 6px; text-transform: uppercase; }
   #shifts tr.hd td:first-child { color: var(--hud-fg); }
+  #shifts tr.hd:first-child td { padding-top: 0; }
   #shifts .sh-strip > div { display: flex; gap: 5px; align-items: baseline;
     white-space: nowrap; overflow: hidden; }
   #shifts .sh-strip > div + div { margin-top: 3px; }
   #shifts .sh-strip .clk { margin-left: auto; }
   #shifts .sh-strip .first::after { content: " \\25B4"; }
   #shifts.open .sh-strip .first::after { content: " \\25BE"; }
+  @media ${DESK_QUERY} {
+    #shifts tr.hd td { font-size: 12px; }
+  }
 `;
 document.head.appendChild(style3);
 var state = {
@@ -6879,9 +7235,12 @@ function renderRecent(t) {
     num.textContent = pl ? pl.number : "";
     const name = document.createElement("span");
     name.className = "what";
-    name.textContent = pl ? pl.name : "";
+    if (pl) {
+      name.textContent = `${pl.lastName} ${pl.firstName}`.trim();
+      name.dataset.short = pl.firstName ? `${pl.lastName} ${pl.firstName[0]}.` : pl.lastName;
+    }
     row.title = [team?.abbrev, typeLabel(p), pl && `${pl.number} ${pl.name}`].filter(Boolean).join(" ");
-    row.append(when, sw, iconElement(p.type, "#fff", 14), what, num, name);
+    row.append(when, sw, iconElement(p.type, "#fff", 14, team?.color), what, num, name);
     rows.push(row);
   }
   if (!rows.length) {
@@ -6891,9 +7250,16 @@ function renderRecent(t) {
     rows.push(none);
   }
   legendSection.replaceChildren(...rows);
+  for (const el of legendSection.querySelectorAll("[data-short]")) {
+    if (el.clientWidth && el.scrollWidth > el.clientWidth) {
+      el.textContent = el.dataset.short;
+    }
+  }
   const newest = rows[0]?.title ? rows[0] : null;
   if (newest && t > lastPeekTime && newest.title !== lastPeekTitle && t - lastPeekTime < 30)
     showPeek(newest.cloneNode(true));
+  else if (newest?.title !== lastPeekTitle)
+    refreshPeek(newest?.cloneNode(true));
   lastPeekTime = t;
   lastPeekTitle = newest?.title;
 }
@@ -7135,6 +7501,245 @@ function loadGame(pbp, shiftJson, shiftError) {
   initShifts(shifts, teams, game.roster, game.duration, message);
   initTimeline(game.duration, onTime);
   setMarkers(timelineMarkers(), game.periods);
+  setTide(tideSeries(game), advantageIntervals(game), teams.map((t) => t.color));
+}
+
+// public/loader.js
+var SLOW_MS = 2000;
+var GIVE_UP_MS = 20000;
+var PROBE_MS = 3000;
+var HEADERS = { "X-Histos-App": "hokej" };
+var style4 = document.createElement("style");
+style4.textContent = `
+  .loader { --ld-fg: #111; --ld-dim: #6b7280; --ld-line: #d1d5db;
+    display: flex; flex-direction: column; align-items: center; gap: 14px;
+    box-sizing: border-box; width: min(320px, 100%); margin: 0 auto;
+    padding: 24px 0; color: var(--ld-fg);
+    font: 15px/1.35 'Atkinson Hyperlegible Next', sans-serif; }
+  .loader.on-dark { --ld-fg: #fff; --ld-dim: rgba(255, 255, 255, 0.68);
+    --ld-line: rgba(255, 255, 255, 0.35); }
+  /* A stored game loads in about 150 ms; showing the view for less would
+     look like a flicker. */
+  .loader { animation: ld-in 0.15s 0.15s backwards; }
+  @keyframes ld-in { from { opacity: 0; } }
+  .loader .rink { position: relative; width: 200px; height: 200px; }
+  .loader .rink > svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+  .loader .rink img { position: absolute; top: 67px; width: 66px; height: 66px;
+    object-fit: contain; }
+  .loader .rink img.away { left: 20px; }
+  .loader .rink img.home { right: 20px; }
+  .loader .track, .loader .track svg { position: absolute; inset: 0;
+    width: 100%; height: 100%; }
+  .loader .ring { stroke: #b4c0ca; }
+  .loader .marks { stroke: #b4c0ca; }
+  .loader .marks .dot { fill: #b4c0ca; stroke: none; }
+  .loader .fill { stroke-dasharray: 1 1; stroke-dashoffset: 1;
+    transition: stroke-dashoffset 0.25s linear; }
+  /* HTML elements, because only those keep turning on the compositor while
+     the game is built on the main thread. */
+  .loader .orbit { position: absolute; inset: 16px; }
+  .loader .tail { position: absolute; inset: -6px; border-radius: 50%;
+    background: conic-gradient(transparent 62%, #5b6672);
+    -webkit-mask: radial-gradient(closest-side, transparent 93%, #000 94%);
+    mask: radial-gradient(closest-side, transparent 93%, #000 94%); }
+  .loader .puck { position: absolute; left: 50%; top: -9px;
+    width: 22px; height: 22px; margin-left: -11px; border-radius: 50%;
+    box-sizing: border-box; background: #16181c; border: 2px solid #3f444d;
+    box-shadow: 0 2px 4px rgba(0, 0, 0, 0.45); }
+  .loader.waiting .orbit { animation: ld-orbit 1s linear infinite; }
+  .loader:not(.waiting) .tail, .loader.failed .tail { display: none; }
+  .loader.receiving .orbit { transition: transform 0.25s linear; }
+  /* shows that a stalled download is still alive */
+  .loader.receiving .puck { animation: ld-beat 0.8s ease-in-out infinite alternate; }
+  .loader.drawing .fill { transition: none; }
+  .loader.drawing .marks { stroke: #d3202f; }
+  .loader.drawing .marks .dot { fill: #d3202f; }
+  .loader.drawing .puck { translate: 0 82px; animation: ld-drop 0.15s ease-in; }
+  .loader.failed .ring { stroke-dasharray: 9 9; }
+  .loader.failed .orbit, .loader.failed .puck { animation-play-state: paused; }
+  @keyframes ld-orbit { to { transform: rotate(1turn); } }
+  @keyframes ld-beat { to { scale: 1.3; } }
+  @keyframes ld-drop { from { translate: 0 0; } }
+  .loader .note { min-height: 2.7em; text-align: center; }
+  .loader .actions { display: flex; gap: 10px; }
+  /* Keeps its space, so the view does not move when the buttons appear. */
+  .loader .actions { min-height: 40px; }
+  .loader .actions[hidden] { visibility: hidden; }
+  .loader .actions button { min-height: 40px; padding: 6px 16px; font: inherit;
+    font-weight: 600; cursor: pointer; border-radius: 6px; color: var(--ld-fg);
+    background: none; border: 1px solid var(--ld-line); }
+  @media (prefers-reduced-motion: reduce) {
+    .loader, .loader .orbit, .loader .puck { animation: none !important; }
+    .loader .orbit, .loader .fill { transition: none !important; } }
+`;
+document.head.appendChild(style4);
+var RINK = `<svg viewBox="-100 -100 200 200" fill="none" stroke-width="3">
+  <circle r="99" fill="#eef5fa"/>
+  <circle class="ring" r="84" stroke-width="4"/>
+  <g class="marks"><path d="M-7-85v-11M7-85v-11M-7 85v11M7 85v11"/>
+  <circle class="dot" r="8"/>
+  <path d="M-10-28v12h-10M10-28v12h10M-10 28v-12h-10M10 28v-12h10"/></g></svg>
+  <div class="track"><svg viewBox="-100 -100 200 200" fill="none">
+  <path class="fill" pathLength="1" stroke="#d3202f" stroke-width="6"
+    d="M0-84a84 84 0 0 1 0 168a84 84 0 0 1 0-168"/></svg>
+  <div class="orbit"><div class="tail"></div><div class="puck"></div></div></div>`;
+
+class LoadError extends Error {
+}
+var HTTP_REASON = {
+  400: "This game number is not valid.",
+  404: "The hokej server has no such page.",
+  429: "Too many requests from your connection. Wait a minute, then try again.",
+  502: "The hokej server works, but the NHL did not send the data.",
+  503: "The hokej server is busy. Try again in a few seconds."
+};
+async function relayAnswers() {
+  try {
+    const r = await fetch(RELAY_BASE + "/v1/game/0", {
+      headers: HEADERS,
+      cache: "no-store",
+      signal: AbortSignal.timeout(PROBE_MS)
+    });
+    return r.status === 400;
+  } catch {
+    return false;
+  }
+}
+function frame() {
+  return new Promise((done) => {
+    requestAnimationFrame(() => done());
+    setTimeout(done, 100);
+  });
+}
+var STAGES = ["waiting", "receiving", "drawing"];
+function createLoader({ title, teams, dark, size, onRetry, onBack }) {
+  const root = document.createElement("div");
+  root.className = "loader" + (dark ? " on-dark" : "");
+  root.innerHTML = `<div class="rink" role="img">${RINK}</div>
+      <div class="note" role="status"></div>
+      <div class="actions" hidden></div>`;
+  const track = root.querySelector(".track");
+  const orbit = root.querySelector(".orbit");
+  const fill = root.querySelector(".fill");
+  const note = root.querySelector(".note");
+  const actions = root.querySelector(".actions");
+  root.querySelector(".rink").setAttribute("aria-label", title);
+  teams?.forEach((t, i) => {
+    if (!t.logo)
+      return;
+    const img = document.createElement("img");
+    img.className = i ? "home" : "away";
+    img.alt = "";
+    img.src = t.logo;
+    root.querySelector(".rink").append(img);
+  });
+  let step = -1;
+  let bytes = 0;
+  let cause = "";
+  let timer = 0;
+  let stopped = false;
+  function button(text, onClick) {
+    const b = document.createElement("button");
+    b.textContent = text;
+    b.addEventListener("click", onClick);
+    return b;
+  }
+  function showProgress(part) {
+    orbit.style.transform = `rotate(${part}turn)`;
+    fill.style.strokeDashoffset = 1 - part;
+  }
+  async function explainSlow() {
+    const slowStep = step;
+    if (onBack) {
+      actions.replaceChildren(button("Back to games", onBack));
+      actions.hidden = false;
+    }
+    if (!navigator.onLine) {
+      note.textContent = "Your device is offline.";
+    } else if (step === 0) {
+      const up = await relayAnswers();
+      if (step !== slowStep || stopped)
+        return;
+      cause = up ? "The hokej server works, but the NHL did not reply." : "The hokej server does not answer. It is down, or your " + "connection has a problem.";
+      if (!up)
+        note.textContent = cause;
+    }
+  }
+  function stop() {
+    stopped = true;
+    clearTimeout(timer);
+  }
+  function next() {
+    if (step === 0) {
+      const turn = orbit.getAnimations()[0]?.effect.getComputedTiming().progress ?? 0;
+      track.style.rotate = `${turn}turn`;
+    }
+    if (step >= 0)
+      root.classList.remove(STAGES[step]);
+    step += 1;
+    root.classList.add(STAGES[step]);
+    if (step === 2)
+      showProgress(1);
+    note.textContent = "";
+    actions.hidden = true;
+    clearTimeout(timer);
+    if (!stopped)
+      timer = setTimeout(explainSlow, SLOW_MS);
+  }
+  return {
+    root,
+    stop,
+    async fetchJSON(path) {
+      next();
+      const signal = AbortSignal.timeout(GIVE_UP_MS);
+      try {
+        const r = await fetch(RELAY_BASE + path, { headers: HEADERS, signal });
+        if (!r.ok) {
+          throw new LoadError(HTTP_REASON[r.status] ?? `The hokej server failed (HTTP ${r.status}).`);
+        }
+        next();
+        const chunks = [];
+        const reader = r.body.getReader();
+        for (;; ) {
+          const { done, value } = await reader.read();
+          if (done)
+            break;
+          chunks.push(value);
+          bytes += value.length;
+          showProgress(Math.min(bytes / size, 0.95));
+        }
+        return JSON.parse(await new Blob(chunks).text());
+      } catch (e) {
+        if (e instanceof LoadError)
+          throw e;
+        if (e instanceof SyntaxError) {
+          throw new LoadError("The hokej server sent damaged data.");
+        }
+        if (!navigator.onLine)
+          throw new LoadError("Your device is offline.");
+        if (signal.aborted) {
+          throw new LoadError(step === 0 ? `No reply after ${GIVE_UP_MS / 1000} seconds. ${cause}` : `The download did not finish in ${GIVE_UP_MS / 1000} seconds.`);
+        }
+        throw new LoadError(step === 0 ? "The hokej server cannot be reached. It is down, or your " + "connection has a problem." : "The connection broke during the download.");
+      }
+    },
+    async draw(work) {
+      next();
+      await frame();
+      work();
+      await frame();
+      await frame();
+    },
+    fail(reason) {
+      stop();
+      root.classList.add("failed");
+      note.textContent = reason;
+      actions.replaceChildren(button("Try again", onRetry));
+      if (onBack)
+        actions.append(button("Back to games", onBack));
+      actions.hidden = false;
+    }
+  };
 }
 
 // public/app.js
@@ -7229,10 +7834,10 @@ var FIRST_DAY = "2009-10-01";
         .game-card img { width: 32px; height: 32px; }
         .game-card .abbrev { font-size: 17px; }
       }
-      #visualizer-status { position: fixed; top: 50%; left: 50%;
-        transform: translate(-50%, -50%); z-index: 1100; padding: 14px 20px;
-        background: rgba(20, 20, 20, 0.9); color: #eee; border-radius: 8px;
-        font: 16px 'Atkinson Hyperlegible Next', sans-serif; }
+      #visualizer-status { position: fixed; inset: 0; z-index: 1100;
+        display: grid; align-items: center; overflow: auto; padding: 0 20px;
+        background: rgba(12, 18, 26, 0.9); }
+      #visualizer-status[hidden] { display: none; }
     `;
   document.head.appendChild(style);
   const page = document.createElement("div");
@@ -7252,6 +7857,7 @@ var FIRST_DAY = "2009-10-01";
   document.body.appendChild(page);
   const vizStatus = document.createElement("div");
   vizStatus.id = "visualizer-status";
+  vizStatus.hidden = true;
   document.body.append(vizStatus);
   const list = page.querySelector("#game-list");
   const dayLabel = page.querySelector("#day-label");
@@ -7269,16 +7875,18 @@ var FIRST_DAY = "2009-10-01";
     d.setUTCDate(d.getUTCDate() + days);
     return d.toISOString().slice(0, 10);
   }
-  async function fetchJSON(path) {
-    let r;
-    try {
-      r = await fetch(RELAY_BASE + path, { headers: { "X-Histos-App": "hokej" } });
-    } catch (e) {
-      throw new Error("Relay unreachable at " + RELAY_BASE);
-    }
-    if (!r.ok)
-      throw new Error(`Relay returned HTTP ${r.status}`);
-    return r.json();
+  let loader = null;
+  function startLoader(host, options) {
+    loader?.stop();
+    loader = createLoader(options);
+    host.replaceChildren(loader.root);
+    return loader;
+  }
+  function failureText(e) {
+    if (e instanceof LoadError)
+      return e.message;
+    console.error(e);
+    return "The data arrived, but this page could not show it: " + e.message;
   }
   function message(text) {
     const m = document.createElement("div");
@@ -7360,12 +7968,20 @@ var FIRST_DAY = "2009-10-01";
     }
     return card;
   }
+  function limitDays() {
+    if (!lastDay)
+      return;
+    dayInput.max = lastDay;
+    page.querySelector("#next-day").disabled = shownDate >= lastDay;
+  }
   async function showList(date) {
     page.hidden = false;
     setStatsInGame(false);
     pause();
     backButton.hidden = true;
     vizStatus.hidden = true;
+    const seq = ++requestSeq;
+    loader?.stop();
     if (date < FIRST_DAY)
       date = FIRST_DAY;
     if (lastDay && date > lastDay)
@@ -7374,10 +7990,8 @@ var FIRST_DAY = "2009-10-01";
       return;
     shownDate = date;
     dayInput.value = date;
-    if (lastDay)
-      dayInput.max = lastDay;
     page.querySelector("#prev-day").disabled = date <= FIRST_DAY;
-    page.querySelector("#next-day").disabled = !!lastDay && date >= lastDay;
+    limitDays();
     dayLabel.textContent = new Date(date + "T12:00:00Z").toLocaleDateString([], {
       weekday: "short",
       month: "short",
@@ -7385,24 +7999,30 @@ var FIRST_DAY = "2009-10-01";
       year: "numeric",
       timeZone: "UTC"
     });
-    const seq = ++requestSeq;
-    message("Loading games...");
+    const ld = startLoader(list, {
+      title: "Loading games",
+      size: 95000,
+      onRetry: () => showList(date)
+    });
     try {
-      const s = await fetchJSON(`/v1/schedule/${date}`);
+      const s = await ld.fetchJSON(`/v1/schedule/${date}`);
       if (seq !== requestSeq)
         return;
       const day = (s.gameWeek || []).find((d) => d.date === date);
       const games = day ? day.games : [];
+      ld.stop();
       if (!games.length) {
         message("No games on this day.");
         return;
       }
+      for (const g of games)
+        listedGames.set(String(g.id), g);
       list.replaceChildren(...games.map(gameCard));
     } catch (e) {
       if (seq !== requestSeq)
         return;
       shownDate = null;
-      message("Could not load games: " + e.message);
+      ld.fail(failureText(e));
     }
   }
   async function showGame(id) {
@@ -7410,17 +8030,29 @@ var FIRST_DAY = "2009-10-01";
     setStatsInGame(true);
     backButton.hidden = false;
     vizStatus.hidden = false;
-    vizStatus.textContent = `Loading game ${id}...`;
+    const g = listedGames.get(id);
+    const teams = g && [g.awayTeam, g.homeTeam].map((t) => ({
+      abbrev: t.abbrev,
+      logo: logoUrl(t.logo ?? t.darkLogo)
+    }));
+    const ld = startLoader(vizStatus, {
+      title: teams ? teams.map((t) => t.abbrev).join(" @ ") : "Loading game",
+      teams,
+      dark: true,
+      size: 400000,
+      onRetry: () => showGame(id),
+      onBack: () => backButton.click()
+    });
     const seq = ++requestSeq;
     gameLoaded = true;
     try {
-      const [pbp, shifts] = await Promise.all([
-        fetchJSON(`/v1/gamecenter/${id}/play-by-play`),
-        fetchJSON(`/v1/shiftcharts/${id}`).then((json) => ({ json }), (e) => ({ error: e.message }))
-      ]);
+      const { pbp, shifts } = await ld.fetchJSON(`/v1/game/${id}`);
       if (seq !== requestSeq)
         return;
-      loadGame(pbp, shifts.json ?? null, shifts.error ?? "");
+      await ld.draw(() => loadGame(pbp, shifts, shifts ? "" : "the NHL did not send it"));
+      if (seq !== requestSeq)
+        return;
+      ld.stop();
       document.title = `${pbp.awayTeam.abbrev} @ ${pbp.homeTeam.abbrev} - hokej`;
       vizStatus.hidden = true;
       if (pbp.gameDate)
@@ -7428,12 +8060,13 @@ var FIRST_DAY = "2009-10-01";
     } catch (e) {
       if (seq !== requestSeq)
         return;
-      vizStatus.textContent = `Could not load game ${id}: ${e.message}`;
+      ld.fail(failureText(e));
     }
   }
   let shownDateForBack = null;
   let gameLoaded = false;
   let lastDay = null;
+  const listedGames = new Map;
   function route() {
     const params = new URLSearchParams(location.hash.slice(1));
     const game = params.get("game");
@@ -7495,9 +8128,15 @@ var FIRST_DAY = "2009-10-01";
     document.body.classList.add("arena");
     page.hidden = true;
   }
-  fetchJSON(`/v1/schedule/${localToday()}`).then((s) => {
+  route();
+  fetch(`${RELAY_BASE}/v1/schedule/${localToday()}`, { headers: { "X-Histos-App": "hokej" } }).then((r) => r.json()).then((s) => {
     lastDay = s.playoffEndDate || null;
-  }, () => {}).finally(route);
+    if (!shownDate)
+      return;
+    limitDays();
+    if (!page.hidden && lastDay && shownDate > lastDay)
+      showList(lastDay);
+  }).catch((e) => console.warn("season end date not loaded:", e));
 })();
 </script>
 
