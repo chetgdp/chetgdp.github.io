@@ -3311,8 +3311,9 @@ var DRAG_PX = 4;
 var TAP_MS = 300;
 var TAP_PX = 24;
 var TOUCH_SLOP = 10;
-var TWO_SLOP = 18;
-var TWIST_UNLOCK = 20 * Math.PI / 180;
+var LIFT_SLOP = 30;
+var PINCH_SLOP = 18;
+var FAR_GRAB = 4;
 var ZOOM_EASE = 0.25;
 
 class RinkControls {
@@ -3338,10 +3339,13 @@ class RinkControls {
     this._mode = null;
     this._downX = 0;
     this._downY = 0;
+    this._slop = DRAG_PX;
     this._moved = false;
+    this._canTap = false;
     this._lastTap = { t: -1e9, x: 0, y: 0 };
-    this._two = { mx: 0, my: 0, len: 0, ang: 0, acc: 0, accTilt: 0, lock: null };
-    this._g = { mx: 0, my: 0, len: 0, ang: 0 };
+    this._two = { mx: 0, my: 0, len: 0, accX: 0, accY: 0, accLen: 0, pan: false, pinch: false };
+    this._twoDirty = false;
+    this._g = { mx: 0, my: 0, len: 0 };
     dom.style.touchAction = "none";
     dom.addEventListener("pointerdown", (e) => this._onDown(e));
     dom.addEventListener("pointermove", (e) => this._onMove(e));
@@ -3376,6 +3380,8 @@ class RinkControls {
   update(now = performance.now()) {
     const dt = Math.min(100, now - this._t);
     this._t = now;
+    if (this._twoDirty)
+      this._moveTwo();
     if (this.anim) {
       const k = Math.min(1, (now - this.anim.t0) / this.anim.ms);
       this._apply(this.to, k * k * (3 - 2 * k));
@@ -3468,19 +3474,26 @@ class RinkControls {
     this._zoom = null;
     this.dom.setPointerCapture(e.pointerId);
     this._pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
-    this._downX = e.clientX;
-    this._downY = e.clientY;
-    this._moved = false;
     if (this._pointers.size === 2)
       this._startTwo();
-    else if (this._pointers.size === 1) {
-      const alt = e.button === 2 || e.ctrlKey;
-      this._mode = e.pointerType === "mouse" && !alt ? "rotate" : "pan";
-      if (this._mode === "pan" && this._ground(e.clientX, e.clientY)) {
+    if (this._pointers.size > 1)
+      return;
+    const touch = e.pointerType === "touch";
+    this._arm(e.clientX, e.clientY, touch ? TOUCH_SLOP : DRAG_PX);
+    this._canTap = touch;
+    this._mode = e.button === 2 || e.ctrlKey ? "pan" : "rotate";
+    if (this._mode === "pan") {
+      if (this._ground(e.clientX, e.clientY))
         this._grab.copy(this._hit);
-      } else if (this._mode === "pan")
+      else
         this._mode = null;
     }
+  }
+  _arm(x, y, slop) {
+    this._downX = x;
+    this._downY = y;
+    this._slop = slop;
+    this._moved = false;
   }
   _onMove(e) {
     const p = this._pointers.get(e.pointerId);
@@ -3490,14 +3503,13 @@ class RinkControls {
     const dy = e.clientY - p.y;
     p.x = e.clientX;
     p.y = e.clientY;
-    const slop = e.pointerType === "touch" ? TOUCH_SLOP : DRAG_PX;
-    const was = this._moved;
-    if (Math.hypot(e.clientX - this._downX, e.clientY - this._downY) > slop)
-      this._moved = true;
     if (this._pointers.size >= 2) {
-      this._moveTwo();
+      this._twoDirty = true;
       return;
     }
+    const was = this._moved;
+    if (Math.hypot(e.clientX - this._downX, e.clientY - this._downY) > this._slop)
+      this._moved = true;
     if (!this._moved)
       return;
     if (!was && this._mode === "pan") {
@@ -3508,25 +3520,31 @@ class RinkControls {
     if (this._mode === "pan")
       this._keepUnder(e.clientX, e.clientY);
     else if (this._mode === "rotate") {
-      const h = this.dom.clientHeight;
-      this.az -= dx / h * Math.PI;
+      const { clientWidth: w, clientHeight: h } = this.dom;
+      const span = e.pointerType === "touch" ? Math.min(w, h) : h;
+      this.az -= dx / span * Math.PI;
       this.tilt = this._eff + dy / h * Math.PI;
       this.update();
     }
   }
   _onUp(e) {
-    if (!this._pointers.delete(e.pointerId))
+    if (!this._pointers.has(e.pointerId))
       return;
-    if (e.type === "pointerup" && e.pointerType === "touch" && !this._moved && this._pointers.size === 0 && this._mode === "pan")
-      this._tap(e);
-    if (this._pointers.size === 1) {
-      for (const q of this._pointers.values()) {
-        this._mode = this._ground(q.x, q.y) ? "pan" : null;
-        if (this._mode)
-          this._grab.copy(this._hit);
-      }
-    } else if (this._pointers.size === 0)
+    if (this._twoDirty)
+      this._moveTwo();
+    this._pointers.delete(e.pointerId);
+    const left = this._pointers.size;
+    if (left >= 2)
+      this._startTwo();
+    else if (left === 1) {
+      const q = this._pointers.values().next().value;
+      this._mode = "rotate";
+      this._arm(q.x, q.y, LIFT_SLOP);
+    } else {
+      if (e.type === "pointerup" && this._canTap && !this._moved)
+        this._tap(e);
       this._mode = null;
+    }
   }
   _tap(e) {
     const t = this._lastTap;
@@ -3549,54 +3567,49 @@ class RinkControls {
     g.mx = (a.x + b.x) / 2;
     g.my = (a.y + b.y) / 2;
     g.len = Math.hypot(b.x - a.x, b.y - a.y);
-    g.ang = Math.atan2(b.y - a.y, b.x - a.x);
     return g;
   }
   _startTwo() {
     this._mode = "two";
-    this._moved = true;
-    Object.assign(this._two, this._twoGeom(), { accLen: 0, accAng: 0, accTilt: 0, lock: null, twist: false });
+    this._canTap = false;
+    this._twoDirty = false;
+    Object.assign(this._two, this._twoGeom(), { accX: 0, accY: 0, accLen: 0, pan: false, pinch: false });
   }
   _moveTwo() {
+    this._twoDirty = false;
     const g = this._twoGeom();
     const s = this._two;
-    const dLen = g.len - s.len;
-    let dAng = g.ang - s.ang;
-    dAng -= Math.round(dAng / (2 * Math.PI)) * 2 * Math.PI;
-    const dmy = g.my - s.my;
-    s.accLen += dLen;
-    s.accAng += dAng;
-    s.accTilt += dmy;
-    const lenPx = Math.abs(s.accLen);
-    const angPx = Math.abs(s.accAng) * s.len;
-    const tiltPx = Math.abs(s.accTilt);
-    if (!s.lock && Math.max(lenPx, angPx, tiltPx) > TWO_SLOP) {
-      if (tiltPx >= lenPx && tiltPx >= angPx)
-        s.lock = "tilt";
-      else {
-        s.lock = "pinch";
-        s.twist = angPx > lenPx;
-      }
-    }
-    if (s.lock === "pinch" && !s.twist && Math.abs(s.accAng) > TWIST_UNLOCK)
-      s.twist = true;
-    if (s.lock === "tilt") {
-      this.tilt = this._eff + dmy / this.dom.clientHeight * Math.PI;
-      this.update();
-    } else if (s.lock === "pinch") {
-      if (this._ground(s.mx, s.my)) {
+    const dx = g.mx - s.mx;
+    const dy = g.my - s.my;
+    s.accX += dx;
+    s.accY += dy;
+    s.accLen += g.len - s.len;
+    if (Math.abs(s.accLen) > PINCH_SLOP)
+      s.pinch = true;
+    if (s.pinch || Math.hypot(s.accX, s.accY) > TOUCH_SLOP)
+      s.pan = true;
+    if (s.pan) {
+      const held = this._ground(s.mx, s.my) && this._hit.distanceTo(this.camera.position) < this.dist * FAR_GRAB;
+      if (held)
         this._grab.copy(this._hit);
-        if (g.len > 1 && s.len > 1)
-          this.dist *= Math.pow(s.len / g.len, 0.6);
-        if (s.twist)
-          this.az -= dAng;
+      if (s.pinch && g.len > 1 && s.len > 1)
+        this.dist *= Math.pow(s.len / g.len, 0.6);
+      if (held)
         this._keepUnder(g.mx, g.my);
-      }
+      else
+        this._slide(dx, dy);
     }
     s.mx = g.mx;
     s.my = g.my;
     s.len = g.len;
-    s.ang = g.ang;
+  }
+  _slide(dx, dy) {
+    const k = 2 * this.dist * Math.tan(this.camera.fov * DEG / 2) / this.dom.clientHeight;
+    const c = Math.cos(this.az);
+    const s = Math.sin(this.az);
+    this.target.x += (s * dx - c * dy) * k;
+    this.target.y += (-c * dx - s * dy) * k;
+    this._place();
   }
   _onWheel(e) {
     e.preventDefault();
@@ -6143,7 +6156,13 @@ var infoPanel = document.createElement("div");
 infoPanel.id = "info-popover";
 infoPanel.className = "hud-popover hud-el hud-solid";
 infoPanel.hidden = true;
-infoPanel.innerHTML = `<section><h3 class="hud-title">Controls</h3><div class="info-grid">${[
+var TOUCH_HELP = [
+  ["one finger", "rotate and tilt"],
+  ["two fingers", "move"],
+  ["pinch", "zoom"],
+  ["double-tap", "zoom in"]
+];
+infoPanel.innerHTML = `<section><h3 class="hud-title">Controls</h3><div class="info-grid">${(matchMedia("(pointer: coarse)").matches ? TOUCH_HELP : [
   ["space", "play / pause"],
   ["← →", "back / forward 5s"],
   ["j l", "back / forward 10s"],
@@ -6153,7 +6172,7 @@ infoPanel.innerHTML = `<section><h3 class="hud-title">Controls</h3><div class="i
   ["right-drag", "pan"],
   ["wheel", "zoom"],
   ["double-click", "fly in and out"]
-].map(([k, v]) => `<kbd>${k.replace("<", "&lt;").replace(">", "&gt;")}</kbd><span>${v}</span>`).join("")}</div></section>
+]).map(([k, v]) => `<kbd>${k.replace("<", "&lt;").replace(">", "&gt;")}</kbd><span>${v}</span>`).join("")}</div></section>
 <section><h3 class="hud-title">Events</h3><div class="info-grid" id="info-events"></div></section>
 <section><h3 class="hud-title">Shot pressure</h3><p class="info-text">The wave on the timeline shows when each team was shooting: away above the bar, home below. Every shot attempt (goal, save, miss or block) adds a bell curve about one minute wide, so a run of quick shots builds a peak.</p>
 <p class="info-text">Height is shots per 60 minutes: the number of shots a team would take if it kept that pace for a full game. League average is about 55. Darker bands mark times when one side had more skaters.</p></section>`;
@@ -6324,6 +6343,95 @@ function setGameState(s) {
     el.textContent = s.ppSide === i ? s.pp : "";
   });
   scoreboard.title = s.lastGoal;
+}
+
+// public/tide.js
+var ATTEMPTS = new Set(["shot-on-goal", "missed-shot", "blocked-shot", "goal"]);
+var SHAPE = 60;
+var STEP = 2;
+var FULL_HEIGHT = 280;
+var INV_SQRT_2PI = 1 / Math.sqrt(2 * Math.PI);
+function bell(d, s) {
+  return INV_SQRT_2PI / s * Math.exp(-0.5 * (d / s) ** 2);
+}
+function tideScale(series, height) {
+  let peak = FULL_HEIGHT;
+  for (const p of series) {
+    for (const v of p.away)
+      peak = Math.max(peak, v);
+    for (const v of p.home)
+      peak = Math.max(peak, v);
+  }
+  return height / peak;
+}
+function tideSeries(game, shape = SHAPE) {
+  const teams = [game.away.id, game.home.id];
+  const out = [];
+  for (const period of game.periods) {
+    if (!period.length)
+      continue;
+    const a = period.start, b = period.start + period.length;
+    const shots = new Map(teams.map((id) => [id, []]));
+    for (const p of game.plays) {
+      if (p.gameSeconds < a || p.gameSeconds >= b)
+        continue;
+      if (!ATTEMPTS.has(p.type) || !shots.has(p.teamId))
+        continue;
+      shots.get(p.teamId).push(p.gameSeconds);
+    }
+    const n = Math.floor((b - a) / STEP) + 1;
+    const series = new Map;
+    for (const id of teams) {
+      const times = shots.get(id);
+      const values = new Float32Array(n);
+      for (let i = 0;i < n; i++) {
+        const x = a + i * STEP;
+        let sum = 0;
+        for (const xi of times) {
+          sum += bell(x - xi, shape) + bell(x - (2 * a - xi), shape) + bell(x - (2 * b - xi), shape);
+        }
+        values[i] = sum * 3600;
+      }
+      series.set(id, values);
+    }
+    out.push({
+      start: a,
+      length: period.length,
+      step: STEP,
+      away: series.get(game.away.id),
+      home: series.get(game.home.id)
+    });
+  }
+  return out;
+}
+function advantageIntervals(game) {
+  const plays = game.plays.filter((p) => p.situationCode?.length === 4 && p.periodType !== "SO");
+  const periodOf = new Map(game.periods.map((p) => [p.number, p]));
+  const spans = [];
+  plays.forEach((p, i) => {
+    const period = periodOf.get(p.period);
+    if (!period)
+      return;
+    const end = Math.min(period.start + period.length, plays[i + 1]?.gameSeconds ?? Infinity);
+    const away = +p.situationCode[1], home = +p.situationCode[2];
+    if (away === home || end <= p.gameSeconds)
+      return;
+    spans.push({
+      start: p.gameSeconds,
+      end,
+      side: away > home ? 0 : 1
+    });
+  });
+  const merged = [];
+  for (const s of spans) {
+    const last = merged.at(-1);
+    if (last && last.side === s.side && last.end >= s.start) {
+      last.end = Math.max(last.end, s.end);
+    } else {
+      merged.push({ ...s });
+    }
+  }
+  return merged;
 }
 
 // public/timeline.js
@@ -6572,7 +6680,7 @@ function setMarkers(items, gamePeriods = []) {
 var sideClass = (s) => s === 0 ? "a" : s === 1 ? "h" : "n";
 var SVG_NS = "http://www.w3.org/2000/svg";
 var TIDE_CENTER = 54;
-var TIDE_SCALE = 38 / 110;
+var TIDE_HEIGHT = 52;
 function setTide(series, spans, colors) {
   tide = series;
   advantage = spans;
@@ -6587,7 +6695,8 @@ function layoutTide() {
   tideSvg.setAttribute("viewBox", `0 0 ${width} ${height}`);
   const xAt = (t) => duration ? t / duration * width : 0;
   const els = [];
-  const yAt = (side, v) => TIDE_CENTER + (side === 0 ? -1 : 1) * Math.min(v, 150) * TIDE_SCALE;
+  const scale = tideScale(tide, TIDE_HEIGHT);
+  const yAt = (side, v) => TIDE_CENTER + (side === 0 ? -1 : 1) * v * scale;
   const areaPath = (side, include) => {
     let d = "";
     for (const p of tide) {
@@ -6741,84 +6850,6 @@ function setTime(t) {
 }
 function pause() {
   setPlaying(false);
-}
-
-// public/tide.js
-var ATTEMPTS = new Set(["shot-on-goal", "missed-shot", "blocked-shot", "goal"]);
-var SHAPE = 60;
-var STEP = 2;
-var INV_SQRT_2PI = 1 / Math.sqrt(2 * Math.PI);
-function bell(d, s) {
-  return INV_SQRT_2PI / s * Math.exp(-0.5 * (d / s) ** 2);
-}
-function tideSeries(game, shape = SHAPE) {
-  const teams = [game.away.id, game.home.id];
-  const out = [];
-  for (const period of game.periods) {
-    if (!period.length)
-      continue;
-    const a = period.start, b = period.start + period.length;
-    const shots = new Map(teams.map((id) => [id, []]));
-    for (const p of game.plays) {
-      if (p.gameSeconds < a || p.gameSeconds >= b)
-        continue;
-      if (!ATTEMPTS.has(p.type) || !shots.has(p.teamId))
-        continue;
-      shots.get(p.teamId).push(p.gameSeconds);
-    }
-    const n = Math.floor((b - a) / STEP) + 1;
-    const series = new Map;
-    for (const id of teams) {
-      const times = shots.get(id);
-      const values = new Float32Array(n);
-      for (let i = 0;i < n; i++) {
-        const x = a + i * STEP;
-        let sum = 0;
-        for (const xi of times) {
-          sum += bell(x - xi, shape) + bell(x - (2 * a - xi), shape) + bell(x - (2 * b - xi), shape);
-        }
-        values[i] = sum * 3600;
-      }
-      series.set(id, values);
-    }
-    out.push({
-      start: a,
-      length: period.length,
-      step: STEP,
-      away: series.get(game.away.id),
-      home: series.get(game.home.id)
-    });
-  }
-  return out;
-}
-function advantageIntervals(game) {
-  const plays = game.plays.filter((p) => p.situationCode?.length === 4 && p.periodType !== "SO");
-  const periodOf = new Map(game.periods.map((p) => [p.number, p]));
-  const spans = [];
-  plays.forEach((p, i) => {
-    const period = periodOf.get(p.period);
-    if (!period)
-      return;
-    const end = Math.min(period.start + period.length, plays[i + 1]?.gameSeconds ?? Infinity);
-    const away = +p.situationCode[1], home = +p.situationCode[2];
-    if (away === home || end <= p.gameSeconds)
-      return;
-    spans.push({
-      start: p.gameSeconds,
-      end,
-      side: away > home ? 0 : 1
-    });
-  });
-  const merged = [];
-  for (const s of spans) {
-    const last = merged.at(-1);
-    if (last && last.side === s.side && last.end >= s.start) {
-      last.end = Math.max(last.end, s.end);
-    } else {
-      merged.push({ ...s });
-    }
-  }
-  return merged;
 }
 
 // public/filters.js
